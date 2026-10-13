@@ -1,0 +1,504 @@
+
+import { useState } from "react";
+
+const API_URL = "http://127.0.0.1:8000";
+
+function App() {
+  const [file, setFile] = useState(null);
+  const [filename, setFilename] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [messages, setMessages] = useState([]);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const handleFileChange = (event) => {
+    const selected = event.target.files?.[0];
+
+    setError("");
+    setNotice("");
+
+    if (!selected) return;
+
+    const isPdf =
+      selected.type === "application/pdf" ||
+      selected.name.toLowerCase().endsWith(".pdf");
+
+    if (!isPdf) {
+      setFile(null);
+      setError("Please select a PDF file.");
+      event.target.value = "";
+      return;
+    }
+
+    if (selected.size > 20 * 1024 * 1024) {
+      setFile(null);
+      setError("The PDF must be smaller than 20 MB.");
+      event.target.value = "";
+      return;
+    }
+
+    setFile(selected);
+  };
+
+  const handleUpload = async () => {
+    if (!file || uploading) return;
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    setUploading(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const response = await fetch(
+        `${API_URL}/documents/upload`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.detail || "PDF upload failed."
+        );
+      }
+
+      setFilename(data.filename || file.name);
+      setMessages([]);
+      setQuestion("");
+      setNotice(
+        `PDF processed successfully. ${data.total_chunks ?? 0} chunks created.`
+      );
+      setFile(null);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not upload the PDF."
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleSend = async (event) => {
+    event.preventDefault();
+
+    const text = question.trim();
+
+    if (!text || !filename || sending) return;
+
+    const previousMessages = messages;
+    const userMessage = {
+      role: "user",
+      content: text,
+    };
+
+    setMessages((current) => [...current, userMessage]);
+    setQuestion("");
+    setSending(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const history = previousMessages
+        .filter(
+          (message) =>
+            message.role === "user" ||
+            message.role === "assistant"
+        )
+        .slice(-10)
+        .map(({ role, content }) => ({ role, content }));
+
+      const response = await fetch(`${API_URL}/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          question: text,
+          filename,
+          top_k: 5,
+          history,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.detail || "Could not get an answer."
+        );
+      }
+
+      setMessages((current) => [
+        ...current,
+        {
+          role: "assistant",
+          content: data.answer || "No answer was returned.",
+          sources: Array.isArray(data.sources)
+            ? data.sources
+            : [],
+        },
+      ]);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Something went wrong."
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const startNewChat = () => {
+    setMessages([]);
+    setQuestion("");
+    setError("");
+    setNotice("");
+  };
+
+  return (
+    <div className="flex min-h-screen bg-slate-950 text-slate-100">
+      <aside className="hidden w-72 shrink-0 flex-col border-r border-white/10 bg-slate-900/60 p-5 md:flex">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-lg font-bold">
+            P
+          </div>
+          <div>
+            <h1 className="text-lg font-semibold">PDFBot</h1>
+            <p className="text-xs text-slate-400">
+              AI document assistant
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={startNewChat}
+          disabled={!filename}
+          className="mt-8 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm hover:bg-white/10 disabled:opacity-40"
+        >
+          + New conversation
+        </button>
+
+        <div className="mt-8">
+          <p className="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-500">
+            Selected document
+          </p>
+
+          {filename ? (
+            <div className="break-words rounded-xl border border-blue-400/20 bg-blue-500/10 p-3 text-sm">
+              <p className="font-medium">{filename}</p>
+              <p className="mt-2 text-xs text-emerald-300">
+                Ready for questions
+              </p>
+            </div>
+          ) : (
+            <p className="rounded-xl border border-dashed border-white/10 p-4 text-sm text-slate-400">
+              Upload a PDF to begin.
+            </p>
+          )}
+        </div>
+
+        <div className="mt-auto rounded-xl border border-white/10 bg-slate-950 p-4">
+          <p className="text-sm font-medium">RAG pipeline</p>
+          <p className="mt-2 text-xs leading-5 text-slate-400">
+            PDF text is chunked, embedded, retrieved, and passed
+            to the language model for grounded answers.
+          </p>
+        </div>
+      </aside>
+
+      <main className="flex min-h-screen min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-8">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">
+              Document workspace
+            </h2>
+            <p className="mt-1 truncate text-xs text-slate-400">
+              {filename || "Upload a PDF to get started"}
+            </p>
+          </div>
+
+          <label className="shrink-0 cursor-pointer rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10">
+            Choose PDF
+            <input
+              type="file"
+              accept=".pdf,application/pdf"
+              onChange={handleFileChange}
+              className="sr-only"
+            />
+          </label>
+        </header>
+
+        {!filename && (
+          <section className="mx-auto w-full max-w-2xl px-5 py-12 sm:px-8">
+            <div className="rounded-3xl border border-white/10 bg-slate-900/70 p-6 sm:p-9">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-500/10 text-2xl text-blue-300">
+                ↑
+              </div>
+
+              <h2 className="mt-5 text-center text-2xl font-semibold">
+                Your documents. Your answers.
+              </h2>
+              <p className="mx-auto mt-3 max-w-md text-center text-sm leading-6 text-slate-400">
+                Upload a PDF, then ask questions about its contents.
+                PDFBot retrieves relevant document context to help
+                generate answers.
+              </p>
+
+              <label className="mt-7 flex min-h-48 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-700 bg-slate-950/50 p-6 text-center transition hover:border-blue-500">
+                <input
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  onChange={handleFileChange}
+                  className="sr-only"
+                />
+                <span className="break-all text-sm font-medium">
+                  {file ? file.name : "Choose a PDF file"}
+                </span>
+                <span className="mt-2 text-xs text-slate-500">
+                  {file
+                    ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+                    : "PDF format · Maximum 20 MB"}
+                </span>
+              </label>
+
+              <button
+                type="button"
+                onClick={handleUpload}
+                disabled={!file || uploading}
+                className="mt-5 w-full rounded-xl bg-blue-600 px-5 py-3.5 text-sm font-semibold transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {uploading
+                  ? "Processing document..."
+                  : "Upload and process PDF →"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {filename && (
+          <div className="mx-auto w-full max-w-4xl px-5 pt-4 sm:px-8">
+            {file && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900 p-3">
+                <span className="break-all text-sm">{file.name}</span>
+                <button
+                  type="button"
+                  onClick={handleUpload}
+                  disabled={uploading}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium disabled:opacity-50"
+                >
+                  {uploading ? "Processing..." : "Upload"}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <section
+          className="flex flex-1 flex-col"
+          aria-label="Conversation"
+        >
+          {filename && messages.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-5 py-12 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-500/10 text-2xl text-blue-300">
+                ✦
+              </div>
+              <h2 className="mt-5 text-2xl font-semibold">
+                What would you like to know?
+              </h2>
+              <p className="mt-3 max-w-lg text-sm leading-6 text-slate-400">
+                Ask a question about your uploaded document.
+              </p>
+
+              <div className="mt-7 grid w-full max-w-2xl gap-3 sm:grid-cols-2">
+                {[
+                  "Summarize this document",
+                  "What are the key points?",
+                  "What technical skills are mentioned?",
+                  "What information can you find?",
+                ].map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onClick={() => setQuestion(suggestion)}
+                    className="rounded-xl border border-white/10 bg-slate-900/70 p-4 text-left text-sm text-slate-300 transition hover:border-blue-400/40"
+                  >
+                    <span className="mr-2 text-blue-300">↗</span>
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 px-5 py-8 sm:px-8">
+              {messages.map((message, index) => (
+                <article
+                  key={`${message.role}-${index}`}
+                  className={`flex gap-3 ${
+                    message.role === "user"
+                      ? "flex-row-reverse"
+                      : ""
+                  }`}
+                >
+                  <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-bold ${
+                      message.role === "user"
+                        ? "bg-slate-700"
+                        : "bg-blue-600"
+                    }`}
+                  >
+                    {message.role === "user" ? "You" : "AI"}
+                  </div>
+
+                  <div
+                    className={`min-w-0 max-w-[85%] rounded-2xl px-4 py-3 ${
+                      message.role === "user"
+                        ? "bg-blue-600"
+                        : "border border-white/10 bg-slate-900"
+                    }`}
+                  >
+                    <p className="whitespace-pre-wrap break-words text-sm leading-7">
+                      {message.content}
+                    </p>
+
+                    {message.role === "assistant" &&
+                      message.sources?.length > 0 && (
+                        <div className="mt-4 space-y-2 border-t border-white/10 pt-3">
+                          <p className="text-xs font-medium text-slate-400">
+                            Retrieved sources
+                          </p>
+
+                          {message.sources.map((source, sourceIndex) => {
+                            const isObject =
+                              typeof source === "object" &&
+                              source !== null;
+
+                            const sourceName = isObject
+                              ? source.filename || "Document"
+                              : source;
+
+                            return (
+                              <details
+                                key={
+                                  isObject
+                                    ? `${source.filename}-${source.chunk_id ?? sourceIndex}`
+                                    : `${source}-${sourceIndex}`
+                                }
+                                className="rounded-lg border border-white/10 bg-slate-950/70 p-3"
+                              >
+                                <summary className="cursor-pointer break-all text-xs font-medium text-blue-300">
+                                  {sourceName}
+                                  {isObject &&
+                                    source.chunk_id != null &&
+                                    ` · Chunk ${source.chunk_id}`}
+                                </summary>
+
+                                {isObject && source.content && (
+                                  <p className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-slate-400">
+                                    {source.content}
+                                  </p>
+                                )}
+
+                                {isObject &&
+                                  typeof source.distance === "number" && (
+                                    <p className="mt-2 text-xs text-slate-500">
+                                      Cosine distance:{" "}
+                                      {source.distance.toFixed(4)}
+                                    </p>
+                                  )}
+                              </details>
+                            );
+                          })}
+                        </div>
+                      )}
+                  </div>
+                </article>
+              ))}
+
+              {sending && (
+                <p role="status" className="text-sm text-blue-300">
+                  Searching your document and generating an answer...
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+
+        <footer className="sticky bottom-0 border-t border-white/10 bg-slate-950/95 px-5 py-4 backdrop-blur sm:px-8">
+          <div className="mx-auto max-w-4xl">
+            {error && (
+              <p
+                role="alert"
+                className="mb-3 rounded-lg border border-red-400/20 bg-red-400/10 p-3 text-sm text-red-300"
+              >
+                {error}
+              </p>
+            )}
+
+            {notice && (
+              <p
+                role="status"
+                className="mb-3 rounded-lg border border-emerald-400/20 bg-emerald-400/10 p-3 text-sm text-emerald-300"
+              >
+                {notice}
+              </p>
+            )}
+
+            <form
+              onSubmit={handleSend}
+              className="flex items-end gap-3 rounded-2xl border border-white/10 bg-slate-900 p-2 focus-within:border-blue-400/40"
+            >
+              <textarea
+                value={question}
+                onChange={(event) => setQuestion(event.target.value)}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === "Enter" &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
+                placeholder={
+                  filename
+                    ? "Ask a question about your PDF..."
+                    : "Upload a PDF to start asking questions..."
+                }
+                disabled={!filename || sending}
+                maxLength={2000}
+                rows={1}
+                className="max-h-36 min-h-11 flex-1 resize-y bg-transparent px-3 py-3 text-sm outline-none placeholder:text-slate-500 disabled:cursor-not-allowed"
+              />
+
+              <button
+                type="submit"
+                disabled={!filename || !question.trim() || sending}
+                className="rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {sending ? "..." : "Send ↑"}
+              </button>
+            </form>
+
+            <p className="mt-3 text-center text-xs text-slate-500">
+              Verify important answers against your original PDF.
+            </p>
+          </div>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+export default App;

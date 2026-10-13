@@ -1,0 +1,9 @@
+backend/.env
+backend/.venv/
+backend/uploads/
+backend/__pycache__/
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+frontend/.env.production
