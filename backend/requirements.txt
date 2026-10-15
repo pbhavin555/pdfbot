@@ -1,0 +1,8 @@
+fastapi==0.142.2
+uvicorn[standard]==0.54.0
+python-multipart==0.0.32
+python-dotenv==1.2.4
+psycopg[binary]==3.3.6
+PyMuPDF==1.28.2
+sentence-transformers==6.1.0
+google-genai==2.29.0
