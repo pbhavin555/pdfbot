@@ -1,7 +1,14 @@
+# Python virtual environments and bytecode (anywhere in repo)
+.venv/
+venv/
+env/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
 backend/.env
 backend/.venv/
 backend/uploads/
-backend/__pycache__/
 frontend/node_modules/
 frontend/dist/
 frontend/.env
