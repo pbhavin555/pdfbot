@@ -1,19 +1,25 @@
-# Python
+# Python virtual environments
 .venv/
 venv/
-backend/.venv/
+env/
+
+# Python cache
 __pycache__/
 *.py[cod]
+.pytest_cache/
 
-# Node.js
-node_modules/
-frontend/node_modules/
-
-# Build output
-dist/
-frontend/dist/
-
-# Environment variables
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
+
+# Node dependencies and builds
+node_modules/
+dist/
+
+# Uploaded PDFs and generated files
+uploads/
+
+# Local database files
+*.db
+*.sqlite3

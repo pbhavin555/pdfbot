@@ -3,6 +3,23 @@ import { useState } from "react";
 
 const API_URL = "http://127.0.0.1:8000";
 
+function formatAssistantText(text) {
+  if (!text) return "";
+
+  return text
+    .split("\n")
+    .map((line) => {
+      let formatted = line.replace(/^#{1,6}\s+/, "");
+      formatted = formatted.replace(/^\*\s+/, "• ");
+      formatted = formatted.replace(/\*\*([^*]+)\*\*/g, "$1");
+      formatted = formatted.replace(/__([^_]+)__/g, "$1");
+      formatted = formatted.replace(/\*([^*\n]+)\*/g, "$1");
+      return formatted;
+    })
+    .join("\n")
+    .trim();
+}
+
 function App() {
   const [file, setFile] = useState(null);
   const [filename, setFilename] = useState("");
@@ -207,14 +224,6 @@ function App() {
             </p>
           )}
         </div>
-
-        <div className="mt-auto rounded-xl border border-white/10 bg-slate-950 p-4">
-          <p className="text-sm font-medium">RAG pipeline</p>
-          <p className="mt-2 text-xs leading-5 text-slate-400">
-            PDF text is chunked, embedded, retrieved, and passed
-            to the language model for grounded answers.
-          </p>
-        </div>
       </aside>
 
       <main className="flex min-h-screen min-w-0 flex-1 flex-col">
@@ -368,58 +377,63 @@ function App() {
                     }`}
                   >
                     <p className="whitespace-pre-wrap break-words text-sm leading-7">
-                      {message.content}
+                      {message.role === "assistant"
+                        ? formatAssistantText(message.content)
+                        : message.content}
                     </p>
 
                     {message.role === "assistant" &&
                       message.sources?.length > 0 && (
-                        <div className="mt-4 space-y-2 border-t border-white/10 pt-3">
-                          <p className="text-xs font-medium text-slate-400">
-                            Retrieved sources
-                          </p>
+                        <details className="mt-4 border-t border-white/10 pt-3">
+                          <summary className="cursor-pointer text-xs font-medium text-slate-400 hover:text-slate-300">
+                            Retrieved sources ({message.sources.length})
+                          </summary>
 
-                          {message.sources.map((source, sourceIndex) => {
-                            const isObject =
-                              typeof source === "object" &&
-                              source !== null;
+                          <div className="mt-3 space-y-2">
+                            {message.sources.map((source, sourceIndex) => {
+                              const isObject =
+                                typeof source === "object" &&
+                                source !== null;
 
-                            const sourceName = isObject
-                              ? source.filename || "Document"
-                              : source;
+                              const sourceName = isObject
+                                ? source.filename || "Document"
+                                : source;
 
-                            return (
-                              <details
-                                key={
-                                  isObject
-                                    ? `${source.filename}-${source.chunk_id ?? sourceIndex}`
-                                    : `${source}-${sourceIndex}`
-                                }
-                                className="rounded-lg border border-white/10 bg-slate-950/70 p-3"
-                              >
-                                <summary className="cursor-pointer break-all text-xs font-medium text-blue-300">
-                                  {sourceName}
-                                  {isObject &&
-                                    source.chunk_id != null &&
-                                    ` · Chunk ${source.chunk_id}`}
-                                </summary>
-
-                                {isObject && source.content && (
-                                  <p className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-slate-400">
-                                    {source.content}
+                              return (
+                                <div
+                                  key={
+                                    isObject
+                                      ? `${source.filename}-${source.chunk_id ?? sourceIndex}`
+                                      : `${source}-${sourceIndex}`
+                                  }
+                                  className="rounded-lg border border-white/10 bg-slate-950/70 p-3"
+                                >
+                                  <p className="break-all text-xs font-medium text-blue-300">
+                                    {sourceName}
+                                    {isObject &&
+                                      source.chunk_id != null &&
+                                      ` · Chunk ${source.chunk_id}`}
                                   </p>
-                                )}
 
-                                {isObject &&
-                                  typeof source.distance === "number" && (
-                                    <p className="mt-2 text-xs text-slate-500">
-                                      Cosine distance:{" "}
-                                      {source.distance.toFixed(4)}
+                                  {isObject && source.content && (
+                                    <p className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-slate-400">
+                                      {formatAssistantText(source.content)}
                                     </p>
                                   )}
-                              </details>
-                            );
-                          })}
-                        </div>
+
+                                  {isObject &&
+                                    typeof source.distance ===
+                                      "number" && (
+                                      <p className="mt-2 text-xs text-slate-500">
+                                        Cosine distance:{" "}
+                                        {source.distance.toFixed(4)}
+                                      </p>
+                                    )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </details>
                       )}
                   </div>
                 </article>
