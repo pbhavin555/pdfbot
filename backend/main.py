@@ -10,10 +10,10 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from google import genai
+from google.genai import types
 from google.genai.errors import APIError
 from google.genai.types import HttpOptions, HttpRetryOptions
 from pydantic import BaseModel, Field
-from sentence_transformers import SentenceTransformer
 
 logger = logging.getLogger("pdfbot")
 
@@ -67,7 +67,7 @@ def init_db():
                     id BIGSERIAL PRIMARY KEY,
                     filename TEXT NOT NULL,
                     content TEXT NOT NULL,
-                    embedding vector(384) NOT NULL,
+                    embedding vector(768) NOT NULL,
                     uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )
                 """
@@ -89,8 +89,38 @@ def init_db():
 
 init_db()
 
-# The same embedding model must be used for both document chunks and questions.
-model = SentenceTransformer("all-MiniLM-L6-v2")
+# Use Google's hosted embedding model instead of loading PyTorch locally.
+EMBEDDING_MODEL = "gemini-embedding-2"
+EMBEDDING_DIMENSIONS = 768
+
+
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Create one Gemini embedding for each input text."""
+    embeddings = []
+
+    for text in texts:
+        response = gemini_client.models.embed_content(
+            model=EMBEDDING_MODEL,
+            contents=text,
+            config=types.EmbedContentConfig(
+                output_dimensionality=EMBEDDING_DIMENSIONS
+            ),
+        )
+
+        if not response.embeddings or response.embeddings[0].values is None:
+            raise RuntimeError("Gemini returned an empty embedding.")
+
+        embedding = response.embeddings[0].values
+
+        if len(embedding) != EMBEDDING_DIMENSIONS:
+            raise RuntimeError(
+                f"Expected {EMBEDDING_DIMENSIONS} dimensions, "
+                f"received {len(embedding)}."
+            )
+
+        embeddings.append(list(embedding))
+
+    return embeddings
 
 def allowed_origins() -> list[str]:
     """Local Vite plus any comma-separated production origins."""
@@ -293,7 +323,7 @@ async def upload_document(file: UploadFile = File(...)):
         )
 
     try:
-        embeddings = await asyncio.to_thread(model.encode, chunks)
+        embeddings = await asyncio.to_thread(embed_texts, chunks)
 
         # Store the file only after text extraction and embedding succeed.
         file_path = UPLOAD_DIR / filename
@@ -313,7 +343,7 @@ async def upload_document(file: UploadFile = File(...)):
                             (filename, content, embedding, uploaded_at)
                         VALUES (%s, %s, %s, NOW())
                         """,
-                        (filename, chunk, embedding.tolist()),
+                        (filename, chunk, embedding),
                     )
     except HTTPException:
         raise
@@ -345,7 +375,7 @@ def retrieve_chunks(query_embedding, filename: str | None, limit: int = 5):
                     ORDER BY distance
                     LIMIT %s
                     """,
-                    (query_embedding.tolist(), filename, limit),
+                    (query_embedding, filename, limit),
                 )
             else:
                 cursor.execute(
@@ -362,7 +392,7 @@ def retrieve_chunks(query_embedding, filename: str | None, limit: int = 5):
                     ORDER BY distance
                     LIMIT %s
                     """,
-                    (query_embedding.tolist(), limit),
+                    (query_embedding, limit),
                 )
             return cursor.fetchall()
 
@@ -376,7 +406,7 @@ def search_documents(query: str, filename: str | None = None):
             detail="Search query cannot be empty.",
         )
 
-    query_embedding = model.encode(query)
+    query_embedding = embed_texts([query])[0]
     results = retrieve_chunks(query_embedding, filename)
 
     return {
@@ -415,7 +445,7 @@ def chat_with_documents(request: ChatRequest):
         else question
     )
 
-    query_embedding = model.encode(retrieval_query)
+    query_embedding = embed_texts([retrieval_query])[0]
     results = retrieve_chunks(
         query_embedding,
         request.filename,

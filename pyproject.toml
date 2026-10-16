@@ -10,18 +10,5 @@ dependencies = [
     "python-dotenv==1.2.4",
     "psycopg[binary]==3.3.6",
     "PyMuPDF==1.28.2",
-    "sentence-transformers==6.1.0",
     "google-genai==2.29.0",
-    "torch==2.7.1+cpu",
 ]
-
-[tool.uv]
-index-strategy = "first-index"
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
-
-[tool.uv.sources]
-torch = { index = "pytorch-cpu" }
