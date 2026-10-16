@@ -1,0 +1,27 @@
+
+[project]
+name = "pdfbot"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi[standard]==0.142.2",
+    "uvicorn[standard]==0.54.0",
+    "python-multipart==0.0.32",
+    "python-dotenv==1.2.4",
+    "psycopg[binary]==3.3.6",
+    "PyMuPDF==1.28.2",
+    "sentence-transformers==6.1.0",
+    "google-genai==2.29.0",
+    "torch==2.7.1+cpu",
+]
+
+[tool.uv]
+index-strategy = "first-index"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
