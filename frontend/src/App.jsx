@@ -4,6 +4,26 @@ import { useState } from "react";
 const API_URL =
   import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
+const MAX_PDF_SIZE = 20 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
+const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"];
+const FILE_ACCEPT =
+  ".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp";
+
+function getFileKind(file) {
+  const name = file.name.toLowerCase();
+
+  if (file.type === "application/pdf" || name.endsWith(".pdf")) {
+    return "pdf";
+  }
+
+  if (IMAGE_EXTENSIONS.some((extension) => name.endsWith(extension))) {
+    return "image";
+  }
+
+  return null;
+}
+
 function formatAssistantText(text) {
   if (!text) return "";
 
@@ -39,20 +59,25 @@ function App() {
 
     if (!selected) return;
 
-    const isPdf =
-      selected.type === "application/pdf" ||
-      selected.name.toLowerCase().endsWith(".pdf");
+    const kind = getFileKind(selected);
 
-    if (!isPdf) {
+    if (!kind) {
       setFile(null);
-      setError("Please select a PDF file.");
+      setError("Please select a PDF or an image (PNG, JPG, or WEBP).");
       event.target.value = "";
       return;
     }
 
-    if (selected.size > 20 * 1024 * 1024) {
+    if (kind === "pdf" && selected.size > MAX_PDF_SIZE) {
       setFile(null);
       setError("The PDF must be smaller than 20 MB.");
+      event.target.value = "";
+      return;
+    }
+
+    if (kind === "image" && selected.size > MAX_IMAGE_SIZE) {
+      setFile(null);
+      setError("The image must be smaller than 10 MB.");
       event.target.value = "";
       return;
     }
@@ -83,7 +108,7 @@ function App() {
 
       if (!response.ok) {
         throw new Error(
-          data.detail || "PDF upload failed."
+          data.detail || "File upload failed."
         );
       }
 
@@ -91,14 +116,14 @@ function App() {
       setMessages([]);
       setQuestion("");
       setNotice(
-        `PDF processed successfully. ${data.total_chunks ?? 0} chunks created.`
+        `File processed successfully. ${data.total_chunks ?? 0} chunks created.`
       );
       setFile(null);
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : "Could not upload the PDF."
+          : "Could not upload the file."
       );
     } finally {
       setUploading(false);
@@ -221,7 +246,7 @@ function App() {
             </div>
           ) : (
             <p className="rounded-xl border border-dashed border-white/10 p-4 text-sm text-slate-400">
-              Upload a PDF to begin.
+              Upload a PDF or image to begin.
             </p>
           )}
         </div>
@@ -234,15 +259,15 @@ function App() {
               Document workspace
             </h2>
             <p className="mt-1 truncate text-xs text-slate-400">
-              {filename || "Upload a PDF to get started"}
+              {filename || "Upload a PDF or image to get started"}
             </p>
           </div>
 
           <label className="shrink-0 cursor-pointer rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10">
-            Choose PDF
+            Choose file
             <input
               type="file"
-              accept=".pdf,application/pdf"
+              accept={FILE_ACCEPT}
               onChange={handleFileChange}
               className="sr-only"
             />
@@ -260,25 +285,25 @@ function App() {
                 Your documents. Your answers.
               </h2>
               <p className="mx-auto mt-3 max-w-md text-center text-sm leading-6 text-slate-400">
-                Upload a PDF, then ask questions about its contents.
-                PDFBot retrieves relevant document context to help
-                generate answers.
+                Upload a PDF or an image, then ask questions about its
+                contents. Scanned pages and text in images are read
+                automatically.
               </p>
 
               <label className="mt-7 flex min-h-48 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-700 bg-slate-950/50 p-6 text-center transition hover:border-blue-500">
                 <input
                   type="file"
-                  accept=".pdf,application/pdf"
+                  accept={FILE_ACCEPT}
                   onChange={handleFileChange}
                   className="sr-only"
                 />
                 <span className="break-all text-sm font-medium">
-                  {file ? file.name : "Choose a PDF file"}
+                  {file ? file.name : "Choose a PDF or image"}
                 </span>
                 <span className="mt-2 text-xs text-slate-500">
                   {file
                     ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
-                    : "PDF format · Maximum 20 MB"}
+                    : "PDF (max 20 MB) · PNG, JPG, WEBP (max 10 MB)"}
                 </span>
               </label>
 
@@ -290,7 +315,7 @@ function App() {
               >
                 {uploading
                   ? "Processing document..."
-                  : "Upload and process PDF →"}
+                  : "Upload and process file →"}
               </button>
             </div>
           </section>
@@ -488,8 +513,8 @@ function App() {
                 }}
                 placeholder={
                   filename
-                    ? "Ask a question about your PDF..."
-                    : "Upload a PDF to start asking questions..."
+                    ? "Ask a question about your document..."
+                    : "Upload a file to start asking questions..."
                 }
                 disabled={!filename || sending}
                 maxLength={2000}
@@ -507,7 +532,7 @@ function App() {
             </form>
 
             <p className="mt-3 text-center text-xs text-slate-500">
-              Verify important answers against your original PDF.
+              Verify important answers against your original file.
             </p>
           </div>
         </footer>
