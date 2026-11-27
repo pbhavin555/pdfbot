@@ -1,5 +1,6 @@
 
 import { useState } from "react";
+import AuthPanel from "./AuthPanel";
 
 const API_URL =
   import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
@@ -253,6 +254,9 @@ function App() {
       </aside>
 
       <main className="flex min-h-screen min-w-0 flex-1 flex-col">
+        <div className="px-5 pt-4 sm:px-8">
+          <AuthPanel />
+        </div>
         <header className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-8">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold">
