@@ -7,13 +7,15 @@ from typing import Literal
 import psycopg
 import pymupdf
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
 from google.genai.types import HttpOptions, HttpRetryOptions
 from pydantic import BaseModel, Field
+
+from auth import AuthenticatedUser, get_current_user
 
 logger = logging.getLogger("pdfbot")
 
@@ -176,6 +178,12 @@ class ChatRequest(BaseModel):
     filename: str | None = None
     top_k: int = Field(default=5, ge=1, le=10)
     history: list[ChatMessage] = Field(default_factory=list, max_length=10)
+
+
+@app.get("/auth/me")
+def auth_me(user: AuthenticatedUser = Depends(get_current_user)):
+    """Minimal protected endpoint for learning and testing JWT verification."""
+    return {"user_id": str(user.id)}
 
 
 @app.get("/")
