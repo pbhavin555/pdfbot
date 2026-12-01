@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import AuthPanel from "./AuthPanel";
 
 const API_URL =
@@ -45,12 +45,38 @@ function formatAssistantText(text) {
 function App() {
   const [file, setFile] = useState(null);
   const [filename, setFilename] = useState("");
+  const [documentId, setDocumentId] = useState(null);
+  const [session, setSession] = useState(null);
+  const activeUserId = useRef(null);
+  const uploadRequest = useRef(null);
+  const chatRequest = useRef(null);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  // Keep a user's selected document and chat separate from another account.
+  // Cancel in-flight requests when signing out or switching accounts.
+  const onSessionChange = useCallback((nextSession) => {
+    const nextId = nextSession?.user?.id ?? null;
+    if (activeUserId.current !== nextId) {
+      uploadRequest.current?.abort();
+      chatRequest.current?.abort();
+      setDocumentId(null);
+      setFilename("");
+      setFile(null);
+      setQuestion("");
+      setMessages([]);
+      setError("");
+      setNotice("");
+      setUploading(false);
+      setSending(false);
+    }
+    activeUserId.current = nextId;
+    setSession(nextSession);
+  }, []);
 
   const handleFileChange = (event) => {
     const selected = event.target.files?.[0];
@@ -59,6 +85,13 @@ function App() {
     setNotice("");
 
     if (!selected) return;
+
+    if (!session?.access_token) {
+      setFile(null);
+      setError("Please sign in before uploading a document.");
+      event.target.value = "";
+      return;
+    }
 
     const kind = getFileKind(selected);
 
@@ -87,11 +120,13 @@ function App() {
   };
 
   const handleUpload = async () => {
-    if (!file || uploading) return;
+    if (!file || uploading || !session?.access_token) return;
 
     const formData = new FormData();
     formData.append("file", file);
 
+    const controller = new AbortController();
+    uploadRequest.current = controller;
     setUploading(true);
     setError("");
     setNotice("");
@@ -101,7 +136,11 @@ function App() {
         `${API_URL}/documents/upload`,
         {
           method: "POST",
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
           body: formData,
+          signal: controller.signal,
         }
       );
 
@@ -113,6 +152,12 @@ function App() {
         );
       }
 
+      if (!data.document_id) {
+        throw new Error("Server did not return a document ID.");
+      }
+      if (controller.signal.aborted) return;
+
+      setDocumentId(data.document_id);
       setFilename(data.filename || file.name);
       setMessages([]);
       setQuestion("");
@@ -121,13 +166,14 @@ function App() {
       );
       setFile(null);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not upload the file."
-      );
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Could not upload the file.");
+      }
     } finally {
-      setUploading(false);
+      if (uploadRequest.current === controller) {
+        uploadRequest.current = null;
+        if (!controller.signal.aborted) setUploading(false);
+      }
     }
   };
 
@@ -136,7 +182,7 @@ function App() {
 
     const text = question.trim();
 
-    if (!text || !filename || sending) return;
+    if (!text || !documentId || !session?.access_token || sending) return;
 
     const previousMessages = messages;
     const userMessage = {
@@ -146,6 +192,8 @@ function App() {
 
     setMessages((current) => [...current, userMessage]);
     setQuestion("");
+    const controller = new AbortController();
+    chatRequest.current = controller;
     setSending(true);
     setError("");
     setNotice("");
@@ -164,13 +212,15 @@ function App() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({
           question: text,
-          filename,
+          document_id: documentId,
           top_k: 5,
           history,
         }),
+        signal: controller.signal,
       });
 
       const data = await response.json();
@@ -181,6 +231,7 @@ function App() {
         );
       }
 
+      if (controller.signal.aborted) return;
       setMessages((current) => [
         ...current,
         {
@@ -192,13 +243,14 @@ function App() {
         },
       ]);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Something went wrong."
-      );
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Something went wrong.");
+      }
     } finally {
-      setSending(false);
+      if (chatRequest.current === controller) {
+        chatRequest.current = null;
+        if (!controller.signal.aborted) setSending(false);
+      }
     }
   };
 
@@ -227,7 +279,7 @@ function App() {
         <button
           type="button"
           onClick={startNewChat}
-          disabled={!filename}
+          disabled={!documentId}
           className="mt-8 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm hover:bg-white/10 disabled:opacity-40"
         >
           + New conversation
@@ -255,7 +307,7 @@ function App() {
 
       <main className="flex min-h-screen min-w-0 flex-1 flex-col">
         <div className="px-5 pt-4 sm:px-8">
-          <AuthPanel />
+          <AuthPanel onSessionChange={onSessionChange} />
         </div>
         <header className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-8">
           <div className="min-w-0">
@@ -272,6 +324,7 @@ function App() {
             <input
               type="file"
               accept={FILE_ACCEPT}
+              disabled={!session?.access_token}
               onChange={handleFileChange}
               className="sr-only"
             />
@@ -298,6 +351,7 @@ function App() {
                 <input
                   type="file"
                   accept={FILE_ACCEPT}
+                  disabled={!session?.access_token}
                   onChange={handleFileChange}
                   className="sr-only"
                 />
@@ -314,7 +368,7 @@ function App() {
               <button
                 type="button"
                 onClick={handleUpload}
-                disabled={!file || uploading}
+                disabled={!file || uploading || !session?.access_token}
                 className="mt-5 w-full rounded-xl bg-blue-600 px-5 py-3.5 text-sm font-semibold transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {uploading
@@ -333,7 +387,7 @@ function App() {
                 <button
                   type="button"
                   onClick={handleUpload}
-                  disabled={uploading}
+                  disabled={uploading || !session?.access_token}
                   className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium disabled:opacity-50"
                 >
                   {uploading ? "Processing..." : "Upload"}
@@ -516,11 +570,11 @@ function App() {
                   }
                 }}
                 placeholder={
-                  filename
+                  documentId
                     ? "Ask a question about your document..."
                     : "Upload a file to start asking questions..."
                 }
-                disabled={!filename || sending}
+                disabled={!documentId || !session?.access_token || sending}
                 maxLength={2000}
                 rows={1}
                 className="max-h-36 min-h-11 flex-1 resize-y bg-transparent px-3 py-3 text-sm outline-none placeholder:text-slate-500 disabled:cursor-not-allowed"
@@ -528,7 +582,7 @@ function App() {
 
               <button
                 type="submit"
-                disabled={!filename || !question.trim() || sending}
+                disabled={!documentId || !session?.access_token || !question.trim() || sending}
                 className="rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {sending ? "..." : "Send ↑"}
