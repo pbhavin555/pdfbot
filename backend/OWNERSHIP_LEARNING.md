@@ -67,6 +67,10 @@ Remember: React restrictions improve UX, but **FastAPI ownership checks provide 
 7. Start FastAPI and React locally with matching Supabase configuration and log in.
 8. Upload a test PDF, ask a question, sign out and sign in with a *different account*. That account should not list, chat with, search, or delete the first account's document, even if the document ID is known.
 
+## Vector adapter note
+
+The backend now calls `register_vector(connection)` and wraps embedding lists as `Vector(embedding)`. This teaches Psycopg how to send Python embeddings as PostgreSQL `vector` types. The new pinned `pgvector` Python package is separate from the **database** pgvector extension; both are needed.
+
 ## Important remaining work
 
 - **No migration or test has been executed on your machines by this PR.** Database URL details are not available to the coding assistant.
