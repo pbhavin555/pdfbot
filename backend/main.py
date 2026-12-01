@@ -7,6 +7,8 @@ from uuid import UUID, uuid4
 from typing import Literal
 import psycopg
 import pymupdf
+from pgvector import Vector
+from pgvector.psycopg import register_vector
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -83,7 +85,13 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 
 
 def get_db_connection():
-    return psycopg.connect(DATABASE_URL)
+    connection = psycopg.connect(DATABASE_URL)
+    try:
+        register_vector(connection)
+    except Exception:
+        connection.close()
+        raise
+    return connection
 
 
 def init_db():
@@ -499,7 +507,7 @@ async def upload_document(
                             (document_id, filename, content, embedding, uploaded_at)
                         VALUES (%s, %s, %s, %s, NOW())
                         """,
-                        (document_id, filename, chunk, embedding),
+                        (document_id, filename, chunk, Vector(embedding)),
                     )
     except Exception as exc:
         file_path.unlink(missing_ok=True)
@@ -526,14 +534,14 @@ def retrieve_chunks(
             cursor.execute(
                 """
                 SELECT c.id, d.filename, c.content,
-                       c.embedding <=> %s::vector AS distance
+                       c.embedding <=> %s AS distance
                 FROM document_chunks AS c
                 JOIN documents AS d ON d.id = c.document_id
                 WHERE d.id = %s AND d.owner_id = %s
                 ORDER BY distance
                 LIMIT %s
                 """,
-                (query_embedding, document_id, owner_id, limit),
+                (Vector(query_embedding), document_id, owner_id, limit),
             )
             return cursor.fetchall()
 
