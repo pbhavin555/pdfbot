@@ -3,6 +3,7 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from uuid import UUID, uuid4
 from typing import Literal
 import psycopg
 import pymupdf
@@ -175,7 +176,7 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
-    filename: str | None = None
+    document_id: UUID
     top_k: int = Field(default=5, ge=1, le=10)
     history: list[ChatMessage] = Field(default_factory=list, max_length=10)
 
@@ -208,62 +209,79 @@ def health():
 
 
 @app.get("/documents")
-def list_documents():
+def list_documents(user: AuthenticatedUser = Depends(get_current_user)):
+    """List only documents owned by the verified Supabase user."""
     with get_db_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT filename,
-                       COUNT(*) AS total_chunks,
-                       MAX(uploaded_at) AS uploaded_at
-                FROM document_chunks
-                GROUP BY filename
-                ORDER BY MAX(uploaded_at) DESC, filename ASC
-                """
+                SELECT d.id, d.filename, COUNT(c.id), d.uploaded_at
+                FROM documents AS d
+                LEFT JOIN document_chunks AS c ON c.document_id = d.id
+                WHERE d.owner_id = %s
+                GROUP BY d.id
+                ORDER BY d.uploaded_at DESC
+                """,
+                (user.id,),
             )
             rows = cursor.fetchall()
 
     return {
         "documents": [
             {
+                "document_id": str(document_id),
                 "filename": filename,
                 "total_chunks": total_chunks,
-                "uploaded_at": uploaded_at.isoformat() if uploaded_at else None,
+                "uploaded_at": uploaded_at.isoformat(),
             }
-            for filename, total_chunks, uploaded_at in rows
+            for document_id, filename, total_chunks, uploaded_at in rows
         ]
     }
 
 
-@app.delete("/documents")
-def delete_document(filename: str):
-    name = safe_filename(filename)
-    if not name:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid filename.",
-        )
-
+def require_owned_document(document_id: UUID, owner_id: UUID) -> None:
+    """Return 404 for unknown or other users' documents (no existence leak)."""
     with get_db_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
-                "DELETE FROM document_chunks WHERE filename = %s",
-                (name,),
+                "SELECT 1 FROM documents WHERE id = %s AND owner_id = %s",
+                (document_id, owner_id),
             )
-            deleted = cursor.rowcount
+            found = cursor.fetchone()
+    if found is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
 
-    if deleted == 0:
-        raise HTTPException(
-            status_code=404,
-            detail="That document is no longer available.",
-        )
 
-    file_path = (UPLOAD_DIR / name).resolve()
-    upload_root = UPLOAD_DIR.resolve()
-    if file_path.is_relative_to(upload_root) and file_path.is_file():
-        file_path.unlink()
+@app.delete("/documents/{document_id}")
+def delete_document(
+    document_id: UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Delete only the owner's document and its chunks (FK cascade)."""
+    with get_db_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT storage_key FROM documents WHERE id = %s AND owner_id = %s FOR UPDATE",
+                (document_id, user.id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Document not found.")
+            storage_key = row[0]
+            cursor.execute(
+                "DELETE FROM documents WHERE id = %s AND owner_id = %s",
+                (document_id, user.id),
+            )
 
-    return {"filename": name, "deleted_chunks": deleted}
+    # Deleting a DB record and a local file cannot be one atomic operation.
+    # If unlink fails, the document is no longer accessible through the API.
+    file_path = UPLOAD_DIR / storage_key
+    try:
+        file_path.unlink(missing_ok=True)
+    except OSError:
+        logger.exception("Unable to remove an orphaned upload file")
+
+    return {"document_id": str(document_id), "deleted": True}
 
 
 def chunk_text(
@@ -371,7 +389,10 @@ def extract_pdf_text(contents: bytes) -> str:
 
 
 @app.post("/documents/upload")
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+):
     kind = file_kind(file.filename) if file.filename else None
     if kind is None:
         raise HTTPException(
@@ -446,96 +467,96 @@ async def upload_document(file: UploadFile = File(...)):
             detail=no_text_message,
         )
 
+    document_id = uuid4()
+    storage_key = f"{document_id}{Path(filename).suffix.lower()}"
+    file_path = UPLOAD_DIR / storage_key
+
     try:
         embeddings = await asyncio.to_thread(embed_texts, chunks)
-
-        # Store the file only after text extraction and embedding succeed.
-        file_path = UPLOAD_DIR / filename
         file_path.write_bytes(contents)
 
-        # Replace the previous indexed version of a file with the same name.
+        # One transaction: document ownership and all chunks must succeed together.
         with get_db_connection() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "DELETE FROM document_chunks WHERE filename = %s",
-                    (filename,),
+                    """
+                    INSERT INTO documents
+                        (id, owner_id, filename, storage_key, mime_type)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (
+                        document_id,
+                        user.id,
+                        filename,
+                        storage_key,
+                        "application/pdf" if kind == "pdf" else image_mime,
+                    ),
                 )
                 for chunk, embedding in zip(chunks, embeddings):
                     cursor.execute(
                         """
                         INSERT INTO document_chunks
-                            (filename, content, embedding, uploaded_at)
-                        VALUES (%s, %s, %s, NOW())
+                            (document_id, filename, content, embedding, uploaded_at)
+                        VALUES (%s, %s, %s, %s, NOW())
                         """,
-                        (filename, chunk, embedding),
+                        (document_id, filename, chunk, embedding),
                     )
-    except HTTPException:
-        raise
     except Exception as exc:
-        logger.exception("Failed to process uploaded file %s", filename)
+        file_path.unlink(missing_ok=True)
+        logger.exception("Failed to process an uploaded document")
         raise HTTPException(
             status_code=500,
             detail="The file could not be processed and stored.",
         ) from exc
 
     return {
+        "document_id": str(document_id),
         "filename": filename,
         "message": "File processed and stored successfully",
         "total_chunks": len(chunks),
     }
 
 
-def retrieve_chunks(query_embedding, filename: str | None, limit: int = 5):
-    """Return nearest chunks from one PDF, or from the most recently uploaded PDF."""
+def retrieve_chunks(
+    query_embedding, owner_id: UUID, document_id: UUID, limit: int = 5
+):
+    """Search only chunks joined to a document owned by the verified user."""
     with get_db_connection() as connection:
         with connection.cursor() as cursor:
-            if filename:
-                cursor.execute(
-                    """
-                    SELECT id, filename, content,
-                           embedding <=> %s::vector AS distance
-                    FROM document_chunks
-                    WHERE filename = %s
-                    ORDER BY distance
-                    LIMIT %s
-                    """,
-                    (query_embedding, filename, limit),
-                )
-            else:
-                cursor.execute(
-                    """
-                    SELECT id, filename, content,
-                           embedding <=> %s::vector AS distance
-                    FROM document_chunks
-                    WHERE filename = (
-                        SELECT filename
-                        FROM document_chunks
-                        ORDER BY uploaded_at DESC, id DESC
-                        LIMIT 1
-                    )
-                    ORDER BY distance
-                    LIMIT %s
-                    """,
-                    (query_embedding, limit),
-                )
+            cursor.execute(
+                """
+                SELECT c.id, d.filename, c.content,
+                       c.embedding <=> %s::vector AS distance
+                FROM document_chunks AS c
+                JOIN documents AS d ON d.id = c.document_id
+                WHERE d.id = %s AND d.owner_id = %s
+                ORDER BY distance
+                LIMIT %s
+                """,
+                (query_embedding, document_id, owner_id, limit),
+            )
             return cursor.fetchall()
 
 
 @app.post("/search")
-def search_documents(query: str, filename: str | None = None):
+def search_documents(
+    query: str,
+    document_id: UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
     query = query.strip()
     if not query:
         raise HTTPException(
-            status_code=400,
-            detail="Search query cannot be empty.",
+            status_code=400, detail="Search query cannot be empty."
         )
 
+    require_owned_document(document_id, user.id)
     query_embedding = embed_texts([query])[0]
-    results = retrieve_chunks(query_embedding, filename)
+    results = retrieve_chunks(query_embedding, user.id, document_id)
 
     return {
         "query": query,
-        "filename": results[0][1] if results else filename,
+        "document_id": str(document_id),
         "results": [
             {
                 "id": row[0],
@@ -549,13 +570,18 @@ def search_documents(query: str, filename: str | None = None):
 
 
 @app.post("/chat")
-def chat_with_documents(request: ChatRequest):
+def chat_with_documents(
+    request: ChatRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
     question = request.question.strip()
     if not question:
         raise HTTPException(
             status_code=400,
             detail="Question cannot be empty.",
         )
+
+    require_owned_document(request.document_id, user.id)
 
     # Prepare history before embedding so retrieval_query is defined in time.
     history_text = "\n".join(
@@ -572,19 +598,15 @@ def chat_with_documents(request: ChatRequest):
     query_embedding = embed_texts([retrieval_query])[0]
     results = retrieve_chunks(
         query_embedding,
-        request.filename,
+        user.id,
+        request.document_id,
         limit=request.top_k,
     )
 
     if not results:
-        missing = (
-            f"No content found for {request.filename}."
-            if request.filename
-            else "No document content found. Please upload a PDF first."
-        )
         return {
             "question": question,
-            "answer": missing,
+            "answer": "No readable content found in this document.",
             "sources": [],
         }
 
@@ -619,9 +641,10 @@ User question:
 
     answer = generate_answer(prompt)
 
-    # Keep the current frontend contract: sources is a list of filenames.
+    # Source metadata still contains the original filename for the UI.
     return {
         "question": question,
+        "document_id": str(request.document_id),
         "answer": answer,
         "sources": [
             {
