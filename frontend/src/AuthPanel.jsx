@@ -5,7 +5,7 @@ const API_URL =
   import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
 // Learning step only: this verifies identity, but does not protect documents yet.
-export default function AuthPanel() {
+export default function AuthPanel({ onSessionChange }) {
   const [session, setSession] = useState(null);
   const [verification, setVerification] = useState({
     status: "signed_out",
@@ -22,6 +22,7 @@ export default function AuthPanel() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (_event, nextSession) => {
         setSession(nextSession);
+        onSessionChange(nextSession);
         setVerification({
           status: nextSession ? "checking" : "signed_out",
           userId: null,
@@ -31,7 +32,7 @@ export default function AuthPanel() {
     );
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, [onSessionChange]);
 
   useEffect(() => {
     if (!session?.access_token) return undefined;
@@ -143,7 +144,7 @@ export default function AuthPanel() {
       )}
       {error && <p role="alert" className="mt-2 text-red-300">{error}</p>}
       <p className="mt-2 text-xs text-amber-200">
-        Authentication preview only. PDF uploads, search, chat and deletion are NOT yet private or protected by backend authorization.
+        Document security is under development. Test ownership and run the database migration before deploying this branch.
       </p>
     </section>
   );
